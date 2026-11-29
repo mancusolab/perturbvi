@@ -135,3 +135,22 @@ def test_lfsr_scatter_keeps_factors_separate_and_sums_collisions():
     positive, negative = utils._compute_lfsr_step(random.PRNGKey(0), params, 3, cdf)
     assert jnp.array_equal(positive, jnp.array([[0.0, 3.0], [0.0, 3.0], [3.0, 0.0]]))
     assert jnp.array_equal(negative, jnp.array([[3.0, 3.0], [3.0, 0.0], [0.0, 3.0]]))
+
+
+@pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
+def test_lfsr_keeps_loading_when_draw_equals_rounded_cdf_endpoint(monkeypatch, dtype):
+    endpoint = jnp.nextafter(jnp.array(1.0, dtype=dtype), jnp.array(0.0, dtype=dtype))
+    params = _zero_effect_params()._replace(
+        alpha=jnp.array([[[0.4, 0.6]]], dtype=dtype),
+        mean_w=jnp.ones((1, 1, 2), dtype=dtype),
+        mean_beta=jnp.ones((1, 1), dtype=dtype),
+    )
+    cdf = jnp.array([[[0.4, endpoint]]], dtype=dtype)
+    monkeypatch.setattr(utils.rdm, "uniform", lambda key, shape: jnp.full(shape, endpoint))
+    utils._compute_lfsr_step.clear_cache()
+    try:
+        positive, negative = utils._compute_lfsr_step(random.PRNGKey(0), params, 3, cdf)
+        assert jnp.array_equal(positive, jnp.array([[3.0, 3.0]]))
+        assert jnp.array_equal(negative, jnp.array([[3.0, 0.0]]))
+    finally:
+        utils._compute_lfsr_step.clear_cache()
