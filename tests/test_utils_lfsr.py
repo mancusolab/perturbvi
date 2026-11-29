@@ -41,13 +41,13 @@ def test_lfsr_gives_maximum_uncertainty_for_exact_zero_effects():
 def test_lfsr_runs_one_jitted_scan_per_chunk(monkeypatch):
     calls = []
 
-    def fake_lfsr_step(key, params, iters):
+    def fake_lfsr_step(key, params, iters, cdf):
         calls.append(iters)
         return jnp.full((1, 1), iters), jnp.zeros((1, 1))
 
     monkeypatch.setattr("perturbvi.utils._compute_lfsr_step", fake_lfsr_step)
 
-    lfsr = compute_lfsr(random.PRNGKey(0), object(), iters=205)
+    lfsr = compute_lfsr(random.PRNGKey(0), _zero_effect_params(), iters=205)
 
     assert calls == [100, 100, 5]
     assert jnp.array_equal(lfsr, jnp.zeros((1, 1)))
@@ -75,7 +75,8 @@ def test_lfsr_samples_only_selected_loadings_and_sums_components(monkeypatch):
     monkeypatch.setattr(utils.rdm, "normal", normal)
     utils._compute_lfsr_step.clear_cache()
     try:
-        positive, negative = utils._compute_lfsr_step(random.PRNGKey(0), params, 5)
+        cdf = jnp.cumsum(params.alpha, axis=-1)
+        positive, negative = utils._compute_lfsr_step(random.PRNGKey(0), params, 5, cdf)
         assert jnp.array_equal(positive, jnp.array([[5.0, 5.0]]))
         assert jnp.array_equal(negative, jnp.array([[0.0, 5.0]]))
         assert (2, 1) in shapes
@@ -95,3 +96,42 @@ def test_lfsr_preserves_categorical_mixture_sign_probabilities():
     # Conditional Gaussian sign errors are negligible at five standard deviations.
     lfsr = compute_lfsr(random.PRNGKey(0), params, iters=20000)
     assert jnp.allclose(lfsr, jnp.array([[0.7, 0.3]]), atol=0.02)
+
+
+@pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
+@pytest.mark.parametrize("alpha, draw, selected", [
+    ([0.0, 0.0, 1.0], 0.0, 2),
+    ([0.5, 0.0, 0.5], 0.5, 2),
+    ([0.3, 0.3, 0.4, 0.0], 0.99999994, 2),
+    ([0.0, 0.7999999, 0.2, 0.0], 0.99999994, 2),
+])
+def test_lfsr_cdf_boundaries_skip_zero_probability_genes(monkeypatch, dtype, alpha, draw, selected):
+    params = _zero_effect_params()._replace(
+        alpha=jnp.array([[alpha]], dtype=dtype),
+        mean_w=jnp.ones((1, 1, len(alpha)), dtype=dtype),
+        mean_beta=jnp.ones((1, 1), dtype=dtype),
+    )
+    monkeypatch.setattr(utils.rdm, "uniform", lambda key, shape: jnp.full(shape, draw))
+    utils._compute_lfsr_step.clear_cache()
+    try:
+        lfsr = compute_lfsr(random.PRNGKey(0), params, iters=1)
+        expected = jnp.ones((1, len(alpha))).at[0, selected].set(0.0)
+        assert jnp.array_equal(lfsr, expected)
+    finally:
+        utils._compute_lfsr_step.clear_cache()
+
+
+def test_lfsr_scatter_keeps_factors_separate_and_sums_collisions():
+    params = _zero_effect_params()._replace(
+        alpha=jnp.array([[[1.0, 0.0], [1.0, 0.0]], [[1.0, 0.0], [0.0, 1.0]]]),
+        mean_w=jnp.array([[[2.0, 100.0], [-4.0, 100.0]], [[-3.0, 100.0], [100.0, 5.0]]]),
+        var_w=jnp.zeros((2, 2)),
+        mean_beta=jnp.array([[1.0, 0.0], [0.0, 1.0], [-1.0, -1.0]]),
+        var_beta=jnp.zeros((3, 2)),
+        p_hat=jnp.ones((2, 3)),
+    )
+    # W = [[-1, 0], [-4, 5]]; unselected means must not contribute.
+    cdf = jnp.cumsum(params.alpha, axis=-1)
+    positive, negative = utils._compute_lfsr_step(random.PRNGKey(0), params, 3, cdf)
+    assert jnp.array_equal(positive, jnp.array([[0.0, 3.0], [0.0, 3.0], [3.0, 0.0]]))
+    assert jnp.array_equal(negative, jnp.array([[3.0, 3.0], [3.0, 0.0], [0.0, 3.0]]))

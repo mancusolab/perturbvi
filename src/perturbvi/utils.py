@@ -10,7 +10,7 @@ import equinox as eqx
 import jax.scipy.special as jspec
 import lineax as lx
 
-from jax import jit, lax, numpy as jnp, random as rdm
+from jax import jit, lax, numpy as jnp, random as rdm, vmap
 from jaxtyping import Array
 
 from .common import ModelParams
@@ -158,7 +158,7 @@ def bern_sample_jax(key, alpha):
 
 
 @partial(jit, static_argnums=(2,))
-def _compute_lfsr_step(key, params, iters):
+def _compute_lfsr_step(key, params, iters, cdf):
     """Jitted inner loop of LFSR computation"""
     l_dim, z_dim, p_dim = params.alpha.shape
     g_dim, _ = params.mean_beta.shape
@@ -170,12 +170,13 @@ def _compute_lfsr_step(key, params, iters):
         key, w_key, a_key, e_key, b_key = rdm.split(key, 5)
 
         # Sample W
-        sample_alpha = bern_sample_jax(a_key, params.alpha)
-        selected_genes = jnp.argmax(sample_alpha, axis=-1)
+        random_values = rdm.uniform(a_key, shape=(l_dim, z_dim))
+        selected_genes = vmap(vmap(partial(jnp.searchsorted, side="right")))(cdf, random_values)
         selected_mean_w = jnp.take_along_axis(params.mean_w, selected_genes[:, :, None], axis=-1).squeeze(-1)
         # Only the selected gene contributes to each single effect.
         sample_w = selected_mean_w + jnp.sqrt(params.var_w) * rdm.normal(w_key, shape=selected_mean_w.shape)
-        sample_W = jnp.sum(sample_w[:, :, None] * sample_alpha, axis=0)
+        sample_W = jnp.zeros((z_dim, p_dim), dtype=sample_w.dtype)
+        sample_W = sample_W.at[jnp.arange(z_dim)[None, :], selected_genes].add(sample_w)
 
         # Sample B
         sample_eta = rdm.bernoulli(e_key, params.p_hat.T)
@@ -213,6 +214,11 @@ def compute_lfsr(key: Array, params: ModelParams, iters: int = 2000) -> Array:
 
     log.info("Start computing LFSR")
 
+    # Normalize once so rounding deficits cannot fall back to gene zero.
+    # Trailing zero-probability genes share the final positive gene's CDF value.
+    cdf = jnp.cumsum(params.alpha, axis=-1)
+    cdf = cdf / cdf[..., -1:]
+
     # Split computation into chunks to show progress
     chunk_size = 100
     num_chunks = iters // chunk_size
@@ -223,7 +229,7 @@ def compute_lfsr(key: Array, params: ModelParams, iters: int = 2000) -> Array:
 
     for i in range(num_chunks):
         iter_key = rdm.fold_in(key, i * chunk_size)
-        pos_chunk, neg_chunk = _compute_lfsr_step(iter_key, params, chunk_size)
+        pos_chunk, neg_chunk = _compute_lfsr_step(iter_key, params, chunk_size, cdf)
         total_pos += pos_chunk
         total_neg += neg_chunk
         log.info(f"Completed {(i + 1) * chunk_size}/{iters} iterations")
@@ -231,7 +237,7 @@ def compute_lfsr(key: Array, params: ModelParams, iters: int = 2000) -> Array:
     # Handle remaining iterations if any
     if remaining > 0:
         iter_key = rdm.fold_in(key, num_chunks * chunk_size)
-        pos_rem, neg_rem = _compute_lfsr_step(iter_key, params, remaining)
+        pos_rem, neg_rem = _compute_lfsr_step(iter_key, params, remaining, cdf)
         total_pos += pos_rem
         total_neg += neg_rem
         log.info(f"Completed {iters}/{iters} iterations")
