@@ -6,6 +6,7 @@ import jax.numpy as jnp
 
 from jax import random
 
+from perturbvi import utils
 from perturbvi.common import ModelParams
 from perturbvi.utils import compute_lfsr
 
@@ -56,3 +57,41 @@ def test_lfsr_runs_one_jitted_scan_per_chunk(monkeypatch):
 def test_lfsr_rejects_invalid_iteration_counts(iters):
     with pytest.raises(ValueError, match="iters must be a positive integer"):
         compute_lfsr(random.PRNGKey(0), _zero_effect_params(), iters=iters)
+
+
+def test_lfsr_samples_only_selected_loadings_and_sums_components(monkeypatch):
+    params = _zero_effect_params()._replace(
+        mean_w=jnp.array([[[2.0, 100.0]], [[-2.0, 100.0]]]),
+        var_w=jnp.full((2, 1), 0.25),
+        alpha=jnp.array([[[1.0, 0.0]], [[1.0, 0.0]]]),
+        mean_beta=jnp.ones((1, 1)),
+    )
+    shapes = []
+
+    def normal(key, shape):
+        shapes.append(shape)
+        return jnp.ones(shape)
+
+    monkeypatch.setattr(utils.rdm, "normal", normal)
+    utils._compute_lfsr_step.clear_cache()
+    try:
+        positive, negative = utils._compute_lfsr_step(random.PRNGKey(0), params, 5)
+        assert jnp.array_equal(positive, jnp.array([[5.0, 5.0]]))
+        assert jnp.array_equal(negative, jnp.array([[0.0, 5.0]]))
+        assert (2, 1) in shapes
+        assert (2, 1, 2) not in shapes
+    finally:
+        utils._compute_lfsr_step.clear_cache()
+
+
+def test_lfsr_preserves_categorical_mixture_sign_probabilities():
+    params = _zero_effect_params()._replace(
+        mean_w=jnp.array([[[1.0, -1.0]]]),
+        var_w=jnp.full((1, 1), 0.04),
+        alpha=jnp.array([[[0.3, 0.7]]]),
+        mean_beta=jnp.ones((1, 1)),
+    )
+    # Each unselected gene has an exact zero effect, counted in both signs.
+    # Conditional Gaussian sign errors are negligible at five standard deviations.
+    lfsr = compute_lfsr(random.PRNGKey(0), params, iters=20000)
+    assert jnp.allclose(lfsr, jnp.array([[0.7, 0.3]]), atol=0.02)

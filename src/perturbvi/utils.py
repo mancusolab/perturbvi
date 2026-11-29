@@ -162,7 +162,6 @@ def _compute_lfsr_step(key, params, iters):
     """Jitted inner loop of LFSR computation"""
     l_dim, z_dim, p_dim = params.alpha.shape
     g_dim, _ = params.mean_beta.shape
-    reshaped_var_w = jnp.repeat(params.var_w[:, :, jnp.newaxis], p_dim, axis=2)
 
     def _inner_loop(carry, i):  # Modified to accept iteration index
         key, total_pos, total_neg = carry
@@ -171,9 +170,12 @@ def _compute_lfsr_step(key, params, iters):
         key, w_key, a_key, e_key, b_key = rdm.split(key, 5)
 
         # Sample W
-        sample_w = params.mean_w + jnp.sqrt(reshaped_var_w) * rdm.normal(w_key, shape=params.mean_w.shape)
         sample_alpha = bern_sample_jax(a_key, params.alpha)
-        sample_W = jnp.sum(sample_w * sample_alpha, axis=0)
+        selected_genes = jnp.argmax(sample_alpha, axis=-1)
+        selected_mean_w = jnp.take_along_axis(params.mean_w, selected_genes[:, :, None], axis=-1).squeeze(-1)
+        # Only the selected gene contributes to each single effect.
+        sample_w = selected_mean_w + jnp.sqrt(params.var_w) * rdm.normal(w_key, shape=selected_mean_w.shape)
+        sample_W = jnp.sum(sample_w[:, :, None] * sample_alpha, axis=0)
 
         # Sample B
         sample_eta = rdm.bernoulli(e_key, params.p_hat.T)
