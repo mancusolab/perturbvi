@@ -214,9 +214,9 @@ def compute_lfsr(key: Array, params: ModelParams, iters: int = 2000) -> Array:
 
     log.info("Start computing LFSR")
 
-    # Normalize once so rounding deficits cannot fall back to gene zero.
-    # Trailing zero-probability genes share the final positive gene's CDF value.
+    # Build the CDF once because the sampling probabilities stay fixed.
     cdf = jnp.cumsum(params.alpha, axis=-1)
+    # Normalize each row to end at 1 so searchsorted stays in bounds.
     cdf = cdf / cdf[..., -1:]
 
     # Split computation into chunks to show progress
