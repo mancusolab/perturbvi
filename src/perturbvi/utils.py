@@ -1,16 +1,12 @@
-# pattern: Functional Core
-
 import numbers
 
 from functools import partial
-
-import numpy as np
 
 import equinox as eqx
 import jax.scipy.special as jspec
 import lineax as lx
 
-from jax import jit, lax, numpy as jnp, random as rdm
+from jax import jit, lax, numpy as jnp, random as rdm, vmap
 from jaxtyping import Array
 
 from .common import ModelParams
@@ -112,57 +108,11 @@ def prob_pca(rng_key, X, k, max_iter=1000, tol=1e-3):
     return Z, W
 
 
-# Create function to evaluate Local False Sign Rate
-# First Create a function to sample single effect matrix based on params.alpha
-def bern_sample(alpha):
-    """Sample from a Bernoulli distribution with probability alpha.
-
-    **Arguments:**
-
-    - `alpha` [`Array`]: The probability of each row in the L x K matrix.
-
-    **Returns:**
-
-    - `efficient_result_matrix` [`Array`]: The sampled matrix.
-
-    """
-    l_dim, z_dim, _ = alpha.shape
-    # Generate random numbers for each row in the L x K matrix
-    # These random numbers are used as indices for selecting features
-    random_indices = np.random.rand(l_dim, z_dim)
-    # Calculate the cumulative sum of probabilities along the P dimension
-    cumulative_probabilities = np.cumsum(alpha, axis=2)
-
-    # Determine the indices in P where the cumulative probability exceeds the random index
-    # This effectively samples from the probability distribution
-    feature_indices = np.argmax(cumulative_probabilities > random_indices[..., np.newaxis], axis=2)
-    # Initialize the result matrix with zeros
-    efficient_result_matrix = np.zeros_like(alpha)
-
-    # Use advanced indexing to set the selected features to 1
-    efficient_result_matrix[np.arange(l_dim)[:, np.newaxis], np.arange(z_dim), feature_indices] = 1
-
-    return efficient_result_matrix
-
-
-def bern_sample_jax(key, alpha):
-    """JAX version of bern_sample function.
-
-    Arguments:
-        key: JAX random key
-        alpha: probability matrix of shape (l_dim, z_dim, p_dim)
-    """
-    random_values = rdm.uniform(key, shape=alpha.shape[:-1])
-    cumsum = jnp.cumsum(alpha, axis=-1)
-    return jnp.eye(alpha.shape[-1])[jnp.argmax(cumsum > random_values[..., None], axis=-1)]
-
-
 @partial(jit, static_argnums=(2,))
-def _compute_lfsr_step(key, params, iters):
+def _compute_lfsr_step(key, params, iters, cdf):
     """Jitted inner loop of LFSR computation"""
     l_dim, z_dim, p_dim = params.alpha.shape
     g_dim, _ = params.mean_beta.shape
-    reshaped_var_w = jnp.repeat(params.var_w[:, :, jnp.newaxis], p_dim, axis=2)
 
     def _inner_loop(carry, i):  # Modified to accept iteration index
         key, total_pos, total_neg = carry
@@ -171,9 +121,17 @@ def _compute_lfsr_step(key, params, iters):
         key, w_key, a_key, e_key, b_key = rdm.split(key, 5)
 
         # Sample W
-        sample_w = params.mean_w + jnp.sqrt(reshaped_var_w) * rdm.normal(w_key, shape=params.mean_w.shape)
-        sample_alpha = bern_sample_jax(a_key, params.alpha)
-        sample_W = jnp.sum(sample_w * sample_alpha, axis=0)
+        random_values = rdm.uniform(a_key, shape=(l_dim, z_dim))
+        # Guard against a rounded CDF endpoint below 1.
+        selected_genes = jnp.minimum(
+            vmap(vmap(partial(jnp.searchsorted, side="right")))(cdf, random_values),
+            p_dim - 1,
+        )
+        selected_mean_w = jnp.take_along_axis(params.mean_w, selected_genes[:, :, None], axis=-1).squeeze(-1)
+        # Only the selected gene contributes to each single effect.
+        sample_w = selected_mean_w + jnp.sqrt(params.var_w) * rdm.normal(w_key, shape=selected_mean_w.shape)
+        sample_W = jnp.zeros((z_dim, p_dim), dtype=sample_w.dtype)
+        sample_W = sample_W.at[jnp.arange(z_dim)[None, :], selected_genes].add(sample_w)
 
         # Sample B
         sample_eta = rdm.bernoulli(e_key, params.p_hat.T)
@@ -211,6 +169,11 @@ def compute_lfsr(key: Array, params: ModelParams, iters: int = 2000) -> Array:
 
     log.info("Start computing LFSR")
 
+    # Build the CDF once because the sampling probabilities stay fixed.
+    cdf = jnp.cumsum(params.alpha, axis=-1)
+    # Normalize each row before sampling.
+    cdf = cdf / cdf[..., -1:]
+
     # Split computation into chunks to show progress
     chunk_size = 100
     num_chunks = iters // chunk_size
@@ -221,7 +184,7 @@ def compute_lfsr(key: Array, params: ModelParams, iters: int = 2000) -> Array:
 
     for i in range(num_chunks):
         iter_key = rdm.fold_in(key, i * chunk_size)
-        pos_chunk, neg_chunk = _compute_lfsr_step(iter_key, params, chunk_size)
+        pos_chunk, neg_chunk = _compute_lfsr_step(iter_key, params, chunk_size, cdf)
         total_pos += pos_chunk
         total_neg += neg_chunk
         log.info(f"Completed {(i + 1) * chunk_size}/{iters} iterations")
@@ -229,7 +192,7 @@ def compute_lfsr(key: Array, params: ModelParams, iters: int = 2000) -> Array:
     # Handle remaining iterations if any
     if remaining > 0:
         iter_key = rdm.fold_in(key, num_chunks * chunk_size)
-        pos_rem, neg_rem = _compute_lfsr_step(iter_key, params, remaining)
+        pos_rem, neg_rem = _compute_lfsr_step(iter_key, params, remaining, cdf)
         total_pos += pos_rem
         total_neg += neg_rem
         log.info(f"Completed {iters}/{iters} iterations")
