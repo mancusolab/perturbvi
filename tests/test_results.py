@@ -96,11 +96,11 @@ def test_compute_pve_matches_outer_product_definition():
     np.testing.assert_allclose(actual, expected, rtol=1e-13, atol=1e-15)
 
 
-def test_rel_tol_validation():
+def test_relative_tol_stopping_and_validation():
     rng = np.random.default_rng(7)
     X = rng.normal(size=(24, 7))
     G = np.eye(2)[np.arange(24) % 2]
-    with pytest.raises(ValueError, match="rel_tol must be"):
-        infer(X, G, z_dim=2, l_dim=3, rel_tol=0.0, verbose=False)
-    res = infer(X, G, z_dim=2, l_dim=3, rel_tol=1e-8, max_iter=5, verbose=False)
+    with pytest.raises(ValueError, match="tol must be"):
+        infer(X, G, z_dim=2, l_dim=3, tol=0.0, verbose=False)
+    res = infer(X, G, z_dim=2, l_dim=3, tol=1e-8, max_iter=5, verbose=False)
     assert np.isfinite(float(res.elbo.elbo))

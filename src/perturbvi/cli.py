@@ -88,7 +88,7 @@ def _add_fit_args(parser: argparse.ArgumentParser) -> None:
         "--tol",
         type=float,
         default=DEFAULT_TOL,
-        help=f"ELBO convergence tolerance (default: {DEFAULT_TOL})",
+        help=f"Relative ELBO convergence tolerance (default: {DEFAULT_TOL})",
     )
 
     runtime = parser.add_argument_group("runtime")

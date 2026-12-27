@@ -60,7 +60,7 @@ def test_python_fit_interfaces_share_defaults():
         "standardize": False,
         "init": "pca",
         "max_iter": 500,
-        "tol": 1e-3,
+        "tol": 1e-8,
         "verbose": DEFAULT_VERBOSE,
     }
     for function in (infer, fit_screen):

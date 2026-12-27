@@ -21,7 +21,6 @@ from ._defaults import (
     DEFAULT_LEARNING_RATE,
     DEFAULT_MAX_ITER,
     DEFAULT_P_PRIOR,
-    DEFAULT_REL_TOL,
     DEFAULT_SEED,
     DEFAULT_STANDARDIZE,
     DEFAULT_TAU,
@@ -424,7 +423,6 @@ def _check_control_args(
     learning_rate: float,
     max_iter: int,
     tol: float,
-    rel_tol: Optional[float],
     seed: int,
     verbose: bool,
 ) -> None:
@@ -456,10 +454,6 @@ def _check_control_args(
     tol_value = finite_float(tol, "tol")
     if tol_value <= 0:
         raise ValueError(f"tol must be finite and positive; received {tol}")
-    if rel_tol is not None:
-        rel_tol_value = finite_float(rel_tol, "rel_tol")
-        if rel_tol_value <= 0:
-            raise ValueError(f"rel_tol must be finite and positive; received {rel_tol}")
     if isinstance(seed, bool) or not isinstance(seed, numbers.Integral):
         raise ValueError(f"seed must be an integer; received {seed!r}")
     if not isinstance(verbose, (bool, jnp.bool_)):
@@ -501,7 +495,6 @@ def infer(
     learning_rate: float = DEFAULT_LEARNING_RATE,
     max_iter: int = DEFAULT_MAX_ITER,
     tol: float = DEFAULT_TOL,
-    rel_tol: Optional[float] = DEFAULT_REL_TOL,
     seed: int = DEFAULT_SEED,
     verbose: bool = DEFAULT_VERBOSE,
 ) -> InferResults:
@@ -523,10 +516,8 @@ def infer(
         init: Latent-factor initialization, either ``"pca"`` or ``"random"``.
         learning_rate: Positive optimizer learning rate used only with ``A``.
         max_iter: Positive maximum number of variational iterations.
-        tol: Positive absolute ELBO convergence tolerance.
-        rel_tol: Optional positive relative ELBO convergence tolerance
-            (``diff / max(|elbo|, 1.0) < rel_tol`` for two consecutive
-            iterations). Set to ``None`` to disable relative stopping.
+        tol: Positive relative ELBO convergence tolerance
+            (``diff / max(|elbo|, 1.0) < tol`` for two consecutive iterations).
         seed: Integer JAX random seed.
         verbose: Log initialization, iteration, and convergence progress.
 
@@ -549,7 +540,6 @@ def infer(
         learning_rate=learning_rate,
         max_iter=max_iter,
         tol=tol,
-        rel_tol=rel_tol,
         seed=seed,
         verbose=verbose,
     )
@@ -607,7 +597,7 @@ def infer(
     #  core loop for inference
     elbo = -5e25
     elbo_res = None
-    rel_tol_hits = 0
+    tol_hits = 0
     for idx in range(1, max_iter + 1):
         elbo_res, params = _inner_loop(X, guide, factors, loadings, annotation, params)
 
@@ -619,18 +609,15 @@ def infer(
         diff = value - elbo
         if diff < 0:
             vlog.info(f"Alert! Diff between elbo[{idx - 1}] and elbo[{idx}] = {diff}")
-        if 0 <= diff < tol:
-            log.info(f"Elbo diff tolerance reached at iteration {idx}")
-            break
-        if rel_tol is not None and idx > 1:
+        if idx > 1:
             rel_diff = diff / max(abs(elbo), 1.0)
-            if 0 <= rel_diff < rel_tol:
-                rel_tol_hits += 1
-                if rel_tol_hits >= 2:
-                    log.info(f"Relative ELBO tolerance ({rel_tol:g}) reached at iteration {idx} (rel_diff={rel_diff:.3e})")
+            if 0 <= rel_diff < tol:
+                tol_hits += 1
+                if tol_hits >= 2:
+                    log.info(f"Relative ELBO tolerance ({tol:g}) reached at iteration {idx} (rel_diff={rel_diff:.3e})")
                     break
             else:
-                rel_tol_hits = 0
+                tol_hits = 0
 
         elbo = value
 
