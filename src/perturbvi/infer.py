@@ -12,7 +12,7 @@ import equinox as eqx
 import optax
 import optimistix as optx
 
-from jax import nn, numpy as jnp, random
+from jax import jit, nn, numpy as jnp, random
 from jax.experimental import sparse
 from jaxtyping import Array, ArrayLike
 
@@ -229,7 +229,7 @@ def _init_params(
             raise ValueError("Sparse X squared norm is unavailable for this centering configuration")
         x_ssq = X.squared_norm
     else:
-        x_ssq = jnp.sum(X * X)
+        x_ssq = _squared_norm(X)
     x_ssq.block_until_ready()
     vlog.info("✓ Data statistics computed (15%)")
 
@@ -644,6 +644,12 @@ def compute_pip(params: ModelParams) -> Array:
     return pip
 
 
+@jit
+def _squared_norm(X: Array) -> Array:
+    """Compute sum(X**2) without materializing an intermediate N x P array."""
+    return jnp.sum(jnp.square(X))
+
+
 def compute_pve(params: ModelParams) -> Array:
     """Compute the percent of variance explained (PVE).
 
@@ -659,11 +665,9 @@ def compute_pve(params: ModelParams) -> Array:
 
     n_dim = params.n_dim
     W = params.W
-    z_dim, p_dim = W.shape
+    _, p_dim = W.shape
 
-    sk = jnp.zeros(z_dim)
-    for k in range(z_dim):
-        sk = sk.at[k].set(jnp.sum((params.mean_z[:, k, jnp.newaxis] * W[k, :]) ** 2))
+    sk = jnp.sum(jnp.square(params.mean_z), axis=0) * jnp.sum(jnp.square(W), axis=1)
 
     s = jnp.sum(sk)
     pve = sk / (s + p_dim * n_dim * (1 / params.tau))

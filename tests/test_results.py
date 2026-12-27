@@ -10,6 +10,7 @@ import jax
 
 from perturbvi import estimate_lfsr, FitResults, infer, save_results
 from perturbvi._results import _posterior
+from perturbvi.infer import compute_pve
 
 
 @pytest.fixture
@@ -79,3 +80,17 @@ def test_float64_saved_fit_round_trip(tmp_path):
     for name, table in saved.items():
         regenerated = pd.read_csv(output / name, index_col=0, float_precision="round_trip")
         pd.testing.assert_frame_equal(table, regenerated, check_exact=True)
+
+
+def test_compute_pve_matches_outer_product_definition():
+    rng = np.random.default_rng(42)
+    n_dim, z_dim, p_dim = 50, 5, 30
+    mean_z = jax.numpy.asarray(rng.normal(size=(n_dim, z_dim)), dtype=jax.numpy.float64)
+    W = jax.numpy.asarray(rng.normal(size=(z_dim, p_dim)), dtype=jax.numpy.float64)
+    tau = jax.numpy.asarray(2.5, dtype=jax.numpy.float64)
+    params = SimpleNamespace(n_dim=n_dim, mean_z=mean_z, W=W, tau=tau)
+
+    actual = np.asarray(compute_pve(params))
+    sk_ref = np.array([np.sum((np.asarray(mean_z)[:, k : k + 1] * np.asarray(W)[k, :]) ** 2) for k in range(z_dim)])
+    expected = sk_ref / (np.sum(sk_ref) + p_dim * n_dim * (1.0 / float(tau)))
+    np.testing.assert_allclose(actual, expected, rtol=1e-13, atol=1e-15)
