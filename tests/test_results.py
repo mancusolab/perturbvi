@@ -70,7 +70,7 @@ def test_float64_saved_fit_round_trip(tmp_path):
     expected = estimate_lfsr(fit, draws=11, seed=7)
     save_results(fit, output)
     saved = {
-        path.name: pd.read_csv(path, index_col=0, float_precision="round_trip")
+        path.name: pd.read_csv(path, index_col=0)
         for path in output.glob("*.csv")
     }
     actual = estimate_lfsr(output, draws=11, seed=7)
@@ -78,7 +78,7 @@ def test_float64_saved_fit_round_trip(tmp_path):
     assert jax.config.jax_enable_x64
     pd.testing.assert_frame_equal(expected, actual, check_exact=True)
     for name, table in saved.items():
-        regenerated = pd.read_csv(output / name, index_col=0, float_precision="round_trip")
+        regenerated = pd.read_csv(output / name, index_col=0)
         pd.testing.assert_frame_equal(table, regenerated, check_exact=True)
 
 
