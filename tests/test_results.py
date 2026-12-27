@@ -94,3 +94,13 @@ def test_compute_pve_matches_outer_product_definition():
     sk_ref = np.array([np.sum((np.asarray(mean_z)[:, k : k + 1] * np.asarray(W)[k, :]) ** 2) for k in range(z_dim)])
     expected = sk_ref / (np.sum(sk_ref) + p_dim * n_dim * (1.0 / float(tau)))
     np.testing.assert_allclose(actual, expected, rtol=1e-13, atol=1e-15)
+
+
+def test_rel_tol_validation():
+    rng = np.random.default_rng(7)
+    X = rng.normal(size=(24, 7))
+    G = np.eye(2)[np.arange(24) % 2]
+    with pytest.raises(ValueError, match="rel_tol must be"):
+        infer(X, G, z_dim=2, l_dim=3, rel_tol=0.0, verbose=False)
+    res = infer(X, G, z_dim=2, l_dim=3, rel_tol=1e-8, max_iter=5, verbose=False)
+    assert np.isfinite(float(res.elbo.elbo))
