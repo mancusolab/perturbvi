@@ -12,7 +12,7 @@ import equinox as eqx
 import optax
 import optimistix as optx
 
-from jax import nn, numpy as jnp, random
+from jax import jit, nn, numpy as jnp, random
 from jax.experimental import sparse
 from jaxtyping import Array, ArrayLike
 
@@ -229,7 +229,7 @@ def _init_params(
             raise ValueError("Sparse X squared norm is unavailable for this centering configuration")
         x_ssq = X.squared_norm
     else:
-        x_ssq = jnp.sum(X * X)
+        x_ssq = _squared_norm(X)
     x_ssq.block_until_ready()
     vlog.info("✓ Data statistics computed (15%)")
 
@@ -516,7 +516,8 @@ def infer(
         init: Latent-factor initialization, either ``"pca"`` or ``"random"``.
         learning_rate: Positive optimizer learning rate used only with ``A``.
         max_iter: Positive maximum number of variational iterations.
-        tol: Positive absolute ELBO convergence tolerance.
+        tol: Positive relative ELBO convergence tolerance
+            (``diff / max(|elbo|, 1.0) < tol`` for two consecutive iterations).
         seed: Integer JAX random seed.
         verbose: Log initialization, iteration, and convergence progress.
 
@@ -596,6 +597,7 @@ def infer(
     #  core loop for inference
     elbo = -5e25
     elbo_res = None
+    tol_hits = 0
     for idx in range(1, max_iter + 1):
         elbo_res, params = _inner_loop(X, guide, factors, loadings, annotation, params)
 
@@ -607,9 +609,15 @@ def infer(
         diff = value - elbo
         if diff < 0:
             vlog.info(f"Alert! Diff between elbo[{idx - 1}] and elbo[{idx}] = {diff}")
-        if 0 <= diff < tol:
-            log.info(f"Elbo diff tolerance reached at iteration {idx}")
-            break
+        if idx > 1:
+            rel_diff = diff / max(abs(elbo), 1.0)
+            if 0 <= rel_diff < tol:
+                tol_hits += 1
+                if tol_hits >= 2:
+                    log.info(f"Relative ELBO tolerance ({tol:g}) reached at iteration {idx} (rel_diff={rel_diff:.3e})")
+                    break
+            else:
+                tol_hits = 0
 
         elbo = value
 
@@ -644,6 +652,12 @@ def compute_pip(params: ModelParams) -> Array:
     return pip
 
 
+@jit
+def _squared_norm(X: Array) -> Array:
+    """Compute sum(X**2) without materializing an intermediate N x P array."""
+    return jnp.sum(jnp.square(X))
+
+
 def compute_pve(params: ModelParams) -> Array:
     """Compute the percent of variance explained (PVE).
 
@@ -659,11 +673,9 @@ def compute_pve(params: ModelParams) -> Array:
 
     n_dim = params.n_dim
     W = params.W
-    z_dim, p_dim = W.shape
+    _, p_dim = W.shape
 
-    sk = jnp.zeros(z_dim)
-    for k in range(z_dim):
-        sk = sk.at[k].set(jnp.sum((params.mean_z[:, k, jnp.newaxis] * W[k, :]) ** 2))
+    sk = jnp.sum(jnp.square(params.mean_z), axis=0) * jnp.sum(jnp.square(W), axis=1)
 
     s = jnp.sum(sk)
     pve = sk / (s + p_dim * n_dim * (1 / params.tau))
